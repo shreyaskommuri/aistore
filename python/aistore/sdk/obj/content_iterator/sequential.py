@@ -4,6 +4,7 @@
 
 from typing import Generator
 
+from aistore.sdk.const import HEADER_CONTENT_LENGTH
 from aistore.sdk.obj.content_iterator.base import BaseContentIterProvider
 
 
@@ -32,7 +33,14 @@ class ContentIterProvider(BaseContentIterProvider):
         Yields:
             bytes: Chunks of the object's content.
         """
+        self._expected_end_position = None
         stream = self._client.get(stream=True, offset=offset)
+        content_length = stream.headers.get(HEADER_CONTENT_LENGTH)
+        if content_length is not None:
+            try:
+                self._expected_end_position = offset + int(content_length)
+            except (TypeError, ValueError):
+                self._expected_end_position = None
         try:
             yield from stream.iter_content(chunk_size=self._chunk_size)
         finally:

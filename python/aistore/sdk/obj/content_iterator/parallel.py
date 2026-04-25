@@ -263,6 +263,7 @@ class ParallelContentIterProvider(BaseContentIterProvider):
         Yields:
             bytes: Consecutive chunks of the object's content.
         """
+        self._expected_end_position = self._object_size
         fork_context = self._get_fork_context()
 
         if self._object_size - offset <= 0:

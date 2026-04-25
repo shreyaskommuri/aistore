@@ -9,7 +9,10 @@ from io import BufferedIOBase, BufferedWriter
 from typing import Optional, Generator
 from overrides import override
 from aistore.sdk.obj.content_iterator import BaseContentIterProvider
-from aistore.sdk.obj.obj_file.errors import ObjectFileReaderMaxResumeError
+from aistore.sdk.obj.obj_file.errors import (
+    ObjectFileReaderMaxResumeError,
+    ObjectFileReaderUnexpectedEOF,
+)
 from aistore.sdk.utils import get_logger
 
 logger = get_logger(__name__)
@@ -129,6 +132,19 @@ class ObjectFileReader(BufferedIOBase):
                     continue
 
                 except StopIteration:
+                    expected_end_position = self._expected_end_position()
+                    if (
+                        expected_end_position is not None
+                        and self._resume_position < expected_end_position
+                    ):
+                        err = ObjectFileReaderUnexpectedEOF(
+                            self._resume_position,
+                            expected_end_position,
+                        )
+                        self._content_iter = self._handle_broken_stream(
+                            err, check_cached=False
+                        )
+                        continue
                     # End of stream, exit loop
                     break
 
@@ -168,8 +184,12 @@ class ObjectFileReader(BufferedIOBase):
         if self._content_iter:
             self._content_iter.close()
 
+    def _expected_end_position(self) -> Optional[int]:
+        expected_end_position = self._content_provider.expected_end_position
+        return expected_end_position if isinstance(expected_end_position, int) else None
+
     def _handle_broken_stream(
-        self, err: Exception
+        self, err: Exception, check_cached: bool = True
     ) -> Optional[Generator[bytes, None, None]]:
         """
         Handle the broken stream/iterator by incrementing the resume count, logging a warning,
@@ -177,6 +197,9 @@ class ObjectFileReader(BufferedIOBase):
 
         Args:
             err (Exception): The error that caused the resume attempt.
+            check_cached (bool): When true, verifies cached object presence before
+                issuing a range resume. Clean short EOF handling disables this to
+                avoid an extra metadata request before the recovery GET.
 
         Returns:
             Optional[Generator[bytes, None, None]]: The new generator. None if the object is not cached.
@@ -201,7 +224,7 @@ class ObjectFileReader(BufferedIOBase):
         )
 
         # If remote object is not cached, start over
-        if not self._content_provider.client.head().present:
+        if check_cached and not self._content_provider.client.head().present:
             return None
 
         # Otherwise, resume from last known position
